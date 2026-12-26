@@ -50,10 +50,10 @@ local function publishOnce()
     end
 
     if type(game.HttpPost) == "function" then
-        local ok, res = pcall(function()
+        local ok = pcall(function()
             return game:HttpPost(url, payload, "text/plain")
         end)
-        if ok and res ~= nil and res ~= false then return true end
+        if ok then return true end
     end
     return false
 end
@@ -70,13 +70,29 @@ local function stillActive()
     return genv.__APL_HOST_EPOCH == hostEpoch
 end
 
+local status = {
+    epoch = hostEpoch,
+    place = tonumber(game.PlaceId),
+    job = tostring(game.JobId or ""),
+    lastAttempt = 0,
+    lastOk = false,
+    publishes = 0,
+}
+genv.__APL_HOST_STATUS = status
+
 local inFlight = false
 local function publishSafe()
     if inFlight or not stillActive() then return false end
     inFlight = true
     local ok, res = pcall(publishOnce)
     inFlight = false
-    return ok and res == true
+    local success = ok and res == true
+    status.place = tonumber(game.PlaceId)
+    status.job = tostring(game.JobId or "")
+    status.lastAttempt = os.time()
+    status.lastOk = success
+    if success then status.publishes = status.publishes + 1 end
+    return success
 end
 
 local firstOk = publishSafe()

@@ -83,6 +83,16 @@ end
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 local isAuto = select(1, ...) == "auto"
+local status = {
+    isAuto = isAuto,
+    job = tostring(game.JobId or ""),
+    targetPlace = nil,
+    targetJob = nil,
+    freshTarget = false,
+    teleportCalled = false,
+    teleportOk = false,
+}
+genv.__APL_GRAB_STATUS = status
 
 -- Execucao manual sempre comeca limpa: estado antigo de outra sessao nao bloqueia.
 if not isAuto then
@@ -93,6 +103,9 @@ end
 
 local myJob = tostring(game.JobId or "")
 local targetPlace, targetJob = readTarget(isAuto and 2 or 6)
+status.targetPlace = targetPlace
+status.targetJob = targetJob
+status.freshTarget = targetJob ~= nil
 local now = os.time()
 
 local prev = genv[STATE_KEY]
@@ -139,9 +152,11 @@ elseif targetJob and targetJob ~= myJob then
     setState(nextCount)
     local TS = game:GetService("TeleportService")
     local player = game:GetService("Players").LocalPlayer
+    status.teleportCalled = true
     local ok = pcall(function()
         TS:TeleportToPlaceInstance(targetPlace or game.PlaceId, targetJob, player)
     end)
+    status.teleportOk = ok
     if ok then return end
     if isAuto then
         if prev then genv[STATE_KEY] = prev else genv[STATE_KEY] = nil end
