@@ -29,12 +29,20 @@ local function readTarget()
     local url = "https://ntfy.sh/" .. TOPIC .. "/raw?poll=1&_=" .. tostring(os.time())
     local body = httpGet(url)
     if not body then return nil end
-    local place = tonumber(body:match("PLACE=(%d+)"))
-    local job = body:match("JOB=([%w%-]+)")
-    local stamp = tonumber(body:match("T=(%d+)"))
-    if not (place and job and stamp) then return nil end
-    if math.abs(os.time() - stamp) > STALE_SECONDS then return nil end
-    return place, job
+    local now = os.time()
+    local bestStamp, bestPlace, bestJob = nil, nil, nil
+    for line in body:gmatch("[^\r\n]+") do
+        local place = tonumber(line:match("PLACE=(%d+)"))
+        local job = line:match("JOB=([%w%-]+)")
+        local stamp = tonumber(line:match("T=(%d+)"))
+        if place and job and stamp and math.abs(now - stamp) <= STALE_SECONDS then
+            if not bestStamp or stamp > bestStamp then
+                bestStamp, bestPlace, bestJob = stamp, place, job
+            end
+        end
+    end
+    if not bestJob then return nil end
+    return bestPlace, bestJob
 end
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
