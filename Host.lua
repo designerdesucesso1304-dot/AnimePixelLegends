@@ -47,11 +47,31 @@ local function publish()
     return false
 end
 
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+local hostEpoch = (tonumber(genv.__APL_HOST_EPOCH) or 0) + 1
+genv.__APL_HOST_EPOCH = hostEpoch
+
 pcall(publish)
 
 local qfn = getQueue()
 if qfn then
-    local qsrc = 'if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end; task.wait(1); loadstring(game:HttpGet(' .. string.format("%q", HOST_URL) .. '))()'
+    local expectPlace = game.PlaceId
+    local qsrc = table.concat({
+        'local _p=' .. tostring(expectPlace) .. ';',
+        'local function _inGame()',
+        '  local ok,l=pcall(function() return game:IsLoaded() end); if not ok or not l then return false end;',
+        '  local ok2,pid=pcall(function() return game.PlaceId end); if not ok2 or pid~=_p then return false end;',
+        '  local ok3,lp=pcall(function() return game:GetService("Players").LocalPlayer end);',
+        '  return ok3 and lp~=nil;',
+        'end;',
+        'local _deadline=os.clock()+25; local _ok=false;',
+        'while os.clock()<_deadline do',
+        '  if _inGame() then task.wait(2); if _inGame() then _ok=true; break end end;',
+        '  task.wait(0.5);',
+        'end;',
+        'if not _ok then return end;',
+        'loadstring(game:HttpGet(' .. string.format("%q", HOST_URL) .. '))()'
+    })
     for _ = 1, 3 do
         if pcall(qfn, qsrc) then break end
         task.wait(0.5)
@@ -59,8 +79,9 @@ if qfn then
 end
 
 task.spawn(function()
-    while true do
+    while genv.__APL_HOST_EPOCH == hostEpoch do
         task.wait(30)
+        if genv.__APL_HOST_EPOCH ~= hostEpoch then break end
         pcall(publish)
     end
 end)

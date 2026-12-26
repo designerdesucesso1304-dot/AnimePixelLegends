@@ -4,7 +4,11 @@ local SCRIPT_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/
 local SELF_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/AnimePixelLegends/refs/heads/main/Grabber.lua"
 local MARKER = "local CFG_JSON ="
 local STALE_SECONDS = 180
-local MAX_TELEPORTS = 3
+local AUTO_TELEPORT_MAX = 4
+local AUTO_TELEPORT_WINDOW = 180
+local LOAD_WAIT_SECONDS = 30
+local STATE_KEY = "__APL_TP_STATE"
+local LEGACY_KEY = "__APL_TELEPORT_TRIES"
 
 local function getQueue()
     if type(queue_on_teleport) == "function" then return queue_on_teleport end
@@ -25,8 +29,15 @@ local function httpGet(url)
     return nil
 end
 
+local function cacheBust()
+    local t = tostring(os.time())
+    local c = string.format("%d", math.floor(((os.clock and os.clock()) or 0) * 1000))
+    local r = tostring(math.random(100000, 999999))
+    return t .. "_" .. c .. "_" .. r
+end
+
 local function readTarget()
-    local url = "https://ntfy.sh/" .. TOPIC .. "/raw?poll=1&_=" .. tostring(os.time())
+    local url = "https://ntfy.sh/" .. TOPIC .. "/raw?poll=1&_=" .. cacheBust()
     local body = httpGet(url)
     if not body then return nil end
     local now = os.time()
@@ -45,27 +56,85 @@ local function readTarget()
     return bestPlace, bestJob
 end
 
+local function waitForGame(maxSeconds)
+    local deadline = os.clock() + maxSeconds
+    local players = game:GetService("Players")
+    while true do
+        local okL, loaded = pcall(function() return game:IsLoaded() end)
+        local okP, lp = pcall(function() return players.LocalPlayer end)
+        if okL and loaded and okP and lp ~= nil then return true end
+        if os.clock() >= deadline then return false end
+        task.wait(0.25)
+    end
+end
+
 local genv = (type(getgenv) == "function" and getgenv()) or _G
+local isAuto = select(1, ...) == "auto"
+
+-- Execucao manual sempre comeca limpa: estado antigo de outra sessao nao bloqueia.
+if not isAuto then
+    genv[STATE_KEY] = nil
+    genv[LEGACY_KEY] = nil
+    if not waitForGame(LOAD_WAIT_SECONDS) then return end
+end
+
 local myJob = tostring(game.JobId or "")
 local targetPlace, targetJob = readTarget()
-local tries = tonumber(genv.__APL_TELEPORT_TRIES) or 0
+local now = os.time()
 
-if targetJob and targetJob ~= myJob and tries < MAX_TELEPORTS then
-    local queueFn = getQueue()
-    if queueFn then
-        local qsrc = 'if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end; task.wait(1); loadstring(game:HttpGet(' .. string.format("%q", SELF_URL) .. '))()'
-        pcall(queueFn, qsrc)
-    end
-    genv.__APL_TELEPORT_TRIES = tries + 1
-    local TS = game:GetService("TeleportService")
-    local ok = pcall(function()
-        TS:TeleportToPlaceInstance(targetPlace or game.PlaceId, targetJob, game.Players.LocalPlayer)
-    end)
-    if ok then return end
+local prev = genv[STATE_KEY]
+if type(prev) ~= "table" then prev = nil end
+if prev then
+    local prevTs = tonumber(prev.ts) or 0
+    if now - prevTs > AUTO_TELEPORT_WINDOW then prev = nil end
+end
+local autoCount = prev and (tonumber(prev.count) or 0) or 0
+
+local function setState(count)
+    genv[STATE_KEY] = { count = count, job = targetJob, ts = now }
 end
 
 if targetJob and targetJob == myJob then
-    genv.__APL_TELEPORT_TRIES = 0
+    genv[STATE_KEY] = nil
+    genv[LEGACY_KEY] = nil
+elseif targetJob and targetJob ~= myJob then
+    if isAuto and autoCount >= AUTO_TELEPORT_MAX then
+        return
+    end
+    local queueFn = getQueue()
+    if queueFn then
+        local expectPlace = targetPlace or game.PlaceId
+        local qsrc = table.concat({
+            'local _p=' .. tostring(expectPlace) .. ';',
+            'local function _inGame()',
+            '  local ok,l=pcall(function() return game:IsLoaded() end); if not ok or not l then return false end;',
+            '  local ok2,pid=pcall(function() return game.PlaceId end); if not ok2 or pid~=_p then return false end;',
+            '  local ok3,lp=pcall(function() return game:GetService("Players").LocalPlayer end);',
+            '  return ok3 and lp~=nil;',
+            'end;',
+            'local _deadline=os.clock()+25; local _ok=false;',
+            'while os.clock()<_deadline do',
+            '  if _inGame() then task.wait(2); if _inGame() then _ok=true; break end end;',
+            '  task.wait(0.5);',
+            'end;',
+            'if not _ok then return end;',
+            'loadstring(game:HttpGet(' .. string.format("%q", SELF_URL) .. '))("auto")'
+        })
+        pcall(queueFn, qsrc)
+    end
+    local nextCount = isAuto and (autoCount + 1) or 1
+    setState(nextCount)
+    local TS = game:GetService("TeleportService")
+    local player = game:GetService("Players").LocalPlayer
+    local ok = pcall(function()
+        TS:TeleportToPlaceInstance(targetPlace or game.PlaceId, targetJob, player)
+    end)
+    if ok then return end
+    if isAuto then
+        if prev then genv[STATE_KEY] = prev else genv[STATE_KEY] = nil end
+    else
+        genv[STATE_KEY] = nil
+    end
 end
 
 local function grabScript()
