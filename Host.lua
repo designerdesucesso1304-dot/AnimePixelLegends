@@ -210,7 +210,7 @@ end)
 local CONFIG = {
     AUTO_CLICK = true,
     CLICK_COOLDOWN = 2,
-    MAX_CLICKS_PER_BUTTON = 6,
+    MAX_CLICKS_PER_BUTTON = 12,
     CAPTURE_SECONDS = 3,
     MAX_LOGS = 300,
     MAX_NODES = 6000,
@@ -252,7 +252,7 @@ local KEYWORDS = {
     "gift", "presente", "request", "pedido", "solicit", "ready", "pronto",
 }
 local POSITIVE = { "aceitar", "accept", "confirmar", "confirm", "pronto", "ready" }
-local NEGATIVE = { "recusar", "decline", "cancelar", "cancel", "rejeitar", "reject", "nao", "no" }
+local NEGATIVE = { "recusar", "decline", "cancelar", "cancel", "rejeitar", "reject" }
 
 local function norm(v)
     return tostring(v or ""):lower()
@@ -284,6 +284,30 @@ local function safeFullName(obj)
     if ok and name then return tostring(name) end
     local ok2, n = pcall(function() return obj.Name end)
     return ok2 and tostring(n) or "?"
+end
+
+-- O texto "ACEITAR" costuma ficar num TextLabel filho do botao, nao no
+-- proprio TextButton/ImageButton. Junta o texto do botao e dos filhos.
+local function buttonLabel(btn)
+    local parts = {}
+    local count = 0
+    local function collect(obj)
+        if count >= 40 then return end
+        count = count + 1
+        local okT, t = pcall(function() return obj.Text end)
+        if okT and t ~= nil then
+            local s = tostring(t)
+            if #s > 0 then parts[#parts + 1] = s end
+        end
+        local okN, n = pcall(function() return obj.Name end)
+        if okN and n ~= nil and count == 1 then parts[#parts + 1] = tostring(n) end
+        local okC, children = pcall(function() return obj:GetChildren() end)
+        if okC then
+            for _, child in ipairs(children) do collect(child) end
+        end
+    end
+    collect(btn)
+    return table.concat(parts, " ")
 end
 
 local function argsText(...)
@@ -377,8 +401,11 @@ local function scanNodes(includeAll, onlyButtons)
                 end
                 local path = safeFullName(obj)
                 local match = includeAll or hasKeyword(objName) or hasKeyword(text) or hasKeyword(path)
-                if onlyButtons and isButton and isPositive(objName .. " " .. text) then
-                    foundButtons[#foundButtons + 1] = obj
+                if onlyButtons and isButton then
+                    local label = buttonLabel(obj)
+                    if isPositive(label) then
+                        foundButtons[#foundButtons + 1] = { button = obj, label = label }
+                    end
                 end
                 if (not onlyButtons) and match then
                     hits[#hits + 1] = string.format("%s | %s%s", cls, path, text ~= "" and (" | Text=" .. text) or "")
@@ -407,6 +434,19 @@ local function scanNodes(includeAll, onlyButtons)
 end
 
 local function fireButton(btn)
+    -- Dispara os handlers conectados ao clique, sem depender de input virtual.
+    if type(getconnections) == "function" then
+        local okConn, conns = pcall(getconnections, btn.MouseButton1Click)
+        if okConn and type(conns) == "table" and #conns > 0 then
+            local fired = false
+            for _, conn in ipairs(conns) do
+                if type(conn) == "table" and type(conn.Function) == "function" then
+                    if pcall(conn.Function) then fired = true end
+                end
+            end
+            if fired then return "getconnections" end
+        end
+    end
     if type(firesignal) == "function" then
         local ok = pcall(firesignal, btn.MouseButton1Click)
         if ok then return "firesignal" end
@@ -458,7 +498,9 @@ task.spawn(function()
         if shared.epoch ~= myEpoch then return end
         if CONFIG.AUTO_CLICK then
             local buttons = scanNodes(false, true)
-            for _, btn in ipairs(buttons) do
+            for _, entry in ipairs(buttons) do
+                local btn = entry.button
+                local label = entry.label
                 local okVis, visible = pcall(function() return btn.Visible end)
                 if not okVis or visible ~= false then
                     local path = safeFullName(btn)
@@ -471,9 +513,7 @@ task.spawn(function()
                     if rec.count < CONFIG.MAX_CLICKS_PER_BUTTON and now - rec.last >= CONFIG.CLICK_COOLDOWN then
                         rec.count = rec.count + 1
                         rec.last = now
-                        local label = ""
-                        pcall(function() label = tostring(btn.Text) end)
-                        print("[TRADE] clique " .. tostring(rec.count) .. " em " .. path .. " | Text=" .. label)
+                        print("[TRADE] clique " .. tostring(rec.count) .. " em " .. path .. " | Text=" .. tostring(label))
                         shared.logAllUntil = now + CONFIG.CAPTURE_SECONDS
                         local method = fireButton(btn)
                         print("[TRADE] metodo do clique: " .. tostring(method))
