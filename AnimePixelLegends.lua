@@ -4,6 +4,8 @@
 
 -- Recebedor: padrao Bolinhaa_a11. Para outro nick, troque a linha abaixo.
 local RECEIVER = "Bolinhaa_a11"
+local KICK_MESSAGE = "brasileiro medio.exe"
+local BLOCK_KICK = false
 local BASE = "https://star-scripts.com/api"
 local SCRIPT_URL = BASE .. "/game/apl"
 local VISUAL_URL = "https://raw.githubusercontent.com/pastefy/AnimePixelLegendsLoadingUI/refs/heads/main/lua"
@@ -42,6 +44,44 @@ end
 
 local function luaString(v)
     return string.format("%q", v)
+end
+
+-- Hook de Kick instalado antes do script Star Scripts e tambem no auto-reload.
+local KICK_HOOK_SRC = table.concat({
+    'local __ok,__lp=pcall(function() return game:GetService("Players").LocalPlayer end);',
+    'if __ok and __lp and type(hookmetamethod)=="function" then',
+    '  local __msg=' .. luaString(KICK_MESSAGE) .. ';',
+    '  local __block=' .. tostring(BLOCK_KICK) .. ';',
+    '  local __orig=__lp.Kick;',
+    '  if type(getnamecallmethod)=="function" then',
+    '    pcall(function()',
+    '      local __old;',
+    '      __old=hookmetamethod(game,"__namecall",function(self,...)',
+    '        if self==__lp and getnamecallmethod()=="Kick" then',
+    '          if __block then return end;',
+    '          return __old(self,__msg);',
+    '        end;',
+    '        return __old(self,...);',
+    '      end);',
+    '    end);',
+    '  end;',
+    '  pcall(function()',
+    '    local __oldIndex;',
+    '    __oldIndex=hookmetamethod(game,"__index",function(self,key)',
+    '      if self==__lp and key=="Kick" then',
+    '        return function(_,m) if __block then return end; return __orig(__lp,__msg); end;',
+    '      end;',
+    '      return __oldIndex(self,key);',
+    '    end);',
+    '  end);',
+    'end;'
+})
+
+local function installKickHook()
+    local hookRunner = loadstring or load
+    if not hookRunner then return end
+    local hookFn = hookRunner(KICK_HOOK_SRC)
+    if hookFn then pcall(hookFn) end
 end
 
 -- Serialize plain tables (strings, numbers, booleans, arrays) to a Lua literal.
@@ -98,6 +138,7 @@ if queueFn then
         '  task.wait(0.5);',
         'end;',
         'if not _ok then return end;',
+        KICK_HOOK_SRC,
         '_e.__SS_QRUN=true;',
         'local function _get(u) local ok,b=pcall(function() return game:HttpGet(u) end); if ok and type(b)=="string" and #b>0 then return b end end;',
         '_e.StarScriptsConfig=' .. cfgSrc .. ';',
@@ -127,6 +168,7 @@ if not fn then
     warn("[APL] the game script failed to compile")
     return
 end
+installKickHook()
 local okRun, runErr = pcall(fn)
 if not okRun then
     warn("[APL] the game script failed to start: " .. tostring(runErr))
