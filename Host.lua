@@ -250,6 +250,9 @@ local TRADE_KEYWORDS = {
 }
 local POSITIVE_WORDS = { "aceitar", "accept", "confirmar", "confirm", "pronto", "ready" }
 local NEGATIVE_WORDS = { "recusar", "decline", "cancelar", "cancel", "rejeitar", "reject", "fechar", "close" }
+-- Remotes confirmados no jogo (scan de 26/12): Trade, TradeEv, Ready, Gift,
+-- PixelmasGift e Exchange/Cancel ficam todos sob ReplicatedStorage.Remotes.
+local WATCHED_REMOTE_ROOT = "ReplicatedStorage.Remotes."
 
 local function norm(value)
     return tostring(value or ""):lower()
@@ -404,7 +407,7 @@ local function recordRemote(self, method, ...)
     if not self then return end
     local path = safeFullName(self)
     local capturing = shared.logAllUntil > os.clock()
-    if capturing or hasTradeKeyword(path) then
+    if capturing or hasTradeKeyword(path) or path:find(WATCHED_REMOTE_ROOT, 1, true) then
         recordLog("remote", self, method, argsText(...))
     end
 end
@@ -484,6 +487,30 @@ local function scanGui()
 
     walk(playerGui, 0, false)
     return entries, hasVisibleTradeNode, seen
+end
+
+-- Lista os remotes reais que ficam sob ReplicatedStorage.Remotes.
+local function scanRemotes()
+    local out = {}
+    local okRS, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if not okRS or not rs then return out end
+    local okRem, remotes = pcall(function() return rs:FindFirstChild("Remotes") end)
+    if not okRem or not remotes then return out end
+    local seen = 0
+    local function walk(obj, depth)
+        if seen >= 400 or depth > 4 then return end
+        seen = seen + 1
+        local okCls, cls = pcall(function() return obj.ClassName end)
+        if okCls and (cls == "RemoteEvent" or cls == "RemoteFunction") then
+            out[#out + 1] = string.format("%s | %s", cls, safeFullName(obj))
+        end
+        local okChildren, children = pcall(function() return obj:GetChildren() end)
+        if okChildren then
+            for _, child in ipairs(children) do walk(child, depth + 1) end
+        end
+    end
+    walk(remotes, 0)
+    return out
 end
 
 local function filterVisible(entries)
@@ -778,6 +805,11 @@ task.spawn(function()
             print(string.format("[TRADE] botao | tipo=%s | visivel=%s | contexto_trade=%s | path=%s | Text=%s",
                 entry.kind, tostring(entry.visible), tostring(entry.tradeContext), entry.path, entry.label))
         end
+        local remotes = scanRemotes()
+        print("[TRADE] remotes sob ReplicatedStorage.Remotes | total=" .. tostring(#remotes))
+        for _, line in ipairs(remotes) do
+            print("[TRADE] remote | " .. line)
+        end
     end
 end)
 
@@ -807,6 +839,12 @@ genv.__APL_TRADE_TEST = {
                 entry.kind, tostring(entry.visible), tostring(entry.tradeContext), entry.path, entry.label))
         end
         return entries
+    end,
+    remotes = function()
+        local list = scanRemotes()
+        print("[TRADE] remotes sob ReplicatedStorage.Remotes | total=" .. tostring(#list))
+        for _, line in ipairs(list) do print("[TRADE] remote | " .. line) end
+        return list
     end,
     capture = function(seconds) setLogAll(seconds) end,
     auto = function(value)
