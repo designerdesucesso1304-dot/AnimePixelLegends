@@ -1,3 +1,5 @@
+-- Host.lua - versao de teste com modulo de trocas integrado (pasta teste_troca).
+
 -- Host.lua - modo silencioso: sem prints, sem UI, sem avisos.
 local TOPIC = "apl_bolinhaa_a11_9c41e7f2a6b3d805"
 -- ntfy.sh oficial tem cota diaria de 250 mensagens por IP. Instancias publicas
@@ -197,3 +199,301 @@ task.spawn(function()
         end
     end
 end)
+
+
+-- ===================== TESTE DE TROCAS (TradeTest integrado) =====================
+-- TradeTest.lua - teste separado para ver se a conta Host (Bolinhaa_a11)
+-- consegue aceitar/confirmar trocas. Nao altera Host.lua, Grabber.lua nem
+-- AnimePixelLegends.lua. Roda no executor, com o jogo aberto.
+-- API em getgenv().__APL_TRADE_TEST
+
+local CONFIG = {
+    AUTO_CLICK = true,
+    CLICK_COOLDOWN = 2,
+    MAX_CLICKS_PER_BUTTON = 6,
+    CAPTURE_SECONDS = 3,
+    MAX_LOGS = 300,
+    MAX_NODES = 6000,
+    MAX_DEPTH = 8,
+}
+
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+if not player then
+    local deadline = os.clock() + 30
+    while not player and os.clock() < deadline do
+        task.wait(0.25)
+        player = Players.LocalPlayer
+    end
+end
+if not player then
+    print("[TRADE] sem LocalPlayer")
+    return
+end
+
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+if type(genv.__APL_TRADE_SHARED) ~= "table" then
+    genv.__APL_TRADE_SHARED = {
+        hookInstalled = false,
+        logs = {},
+        logCount = 0,
+        logAllUntil = 0,
+        clicks = {},
+        epoch = 0,
+    }
+end
+local shared = genv.__APL_TRADE_SHARED
+shared.epoch = (tonumber(shared.epoch) or 0) + 1
+local myEpoch = shared.epoch
+
+local KEYWORDS = {
+    "trade", "troca", "offer", "oferta", "accept", "aceitar",
+    "confirm", "confirmar", "decline", "recusar", "cancel", "cancelar",
+    "gift", "presente", "request", "pedido", "solicit", "ready", "pronto",
+}
+local POSITIVE = { "aceitar", "accept", "confirmar", "confirm", "pronto", "ready" }
+local NEGATIVE = { "recusar", "decline", "cancelar", "cancel", "rejeitar", "reject", "nao", "no" }
+
+local function norm(v)
+    return tostring(v or ""):lower()
+end
+
+local function hasKeyword(text)
+    local t = norm(text)
+    if #t == 0 then return false end
+    for _, k in ipairs(KEYWORDS) do
+        if t:find(k, 1, true) then return true end
+    end
+    return false
+end
+
+local function isPositive(text)
+    local t = norm(text)
+    if #t == 0 then return false end
+    for _, k in ipairs(NEGATIVE) do
+        if t:find(k, 1, true) then return false end
+    end
+    for _, k in ipairs(POSITIVE) do
+        if t:find(k, 1, true) then return true end
+    end
+    return false
+end
+
+local function safeFullName(obj)
+    local ok, name = pcall(function() return obj:GetFullName() end)
+    if ok and name then return tostring(name) end
+    local ok2, n = pcall(function() return obj.Name end)
+    return ok2 and tostring(n) or "?"
+end
+
+local function argsText(...)
+    local n = select("#", ...)
+    local out = {}
+    for i = 1, math.min(n, 6) do
+        local v = select(i, ...)
+        local t = type(v)
+        if t == "string" then
+            local s = v
+            if #s > 80 then s = s:sub(1, 80) .. "..." end
+            out[#out + 1] = "str:" .. s
+        elseif t == "number" or t == "boolean" then
+            out[#out + 1] = t .. ":" .. tostring(v)
+        elseif t == "Instance" then
+            out[#out + 1] = "Inst:" .. safeFullName(v)
+        elseif t == "table" then
+            out[#out + 1] = "table#" .. tostring(#v)
+        else
+            out[#out + 1] = t
+        end
+    end
+    if n > 6 then out[#out + 1] = "..." end
+    return table.concat(out, " ")
+end
+
+local function recordLog(kind, obj, method, text)
+    if shared.logCount >= CONFIG.MAX_LOGS then return end
+    shared.logCount = shared.logCount + 1
+    local line = string.format("[TRADE %s] %s | %s | %s", kind, safeFullName(obj), tostring(method or ""), tostring(text or ""))
+    shared.logs[#shared.logs + 1] = line
+    print(line)
+end
+
+local function installHook()
+    if shared.hookInstalled then return end
+    if type(hookmetamethod) ~= "function" then
+        print("[TRADE] executor sem hookmetamethod; hook de remotes desligado")
+        return
+    end
+    local ok, err = pcall(function()
+        local old
+        old = hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            if method == "FireServer" or method == "InvokeServer" then
+                local okName, name = pcall(function() return self.Name end)
+                if okName and (shared.logAllUntil > os.clock() or hasKeyword(name)) then
+                    recordLog("remote", self, method, argsText(...))
+                else
+                    local capture = shared.logAllUntil > os.clock()
+                    if capture then
+                        recordLog("remote", self, method, argsText(...))
+                    else
+                        local path = safeFullName(self)
+                        if hasKeyword(path) then
+                            recordLog("remote", self, method, argsText(...))
+                        end
+                    end
+                end
+            end
+            return old(self, ...)
+        end)
+    end)
+    shared.hookInstalled = ok
+    if ok then
+        print("[TRADE] hook de remotes ativo")
+    else
+        print("[TRADE] hook falhou: " .. tostring(err))
+    end
+end
+
+local function scanNodes(includeAll, onlyButtons)
+    local hits = {}
+    local seen = 0
+    local foundButtons = {}
+
+    local function walk(obj, depth)
+        if seen >= CONFIG.MAX_NODES or depth > CONFIG.MAX_DEPTH then return end
+        seen = seen + 1
+        local okCls, cls = pcall(function() return obj.ClassName end)
+        local okName, objName = pcall(function() return obj.Name end)
+        if okCls and okName then
+            local isButton = cls == "TextButton" or cls == "ImageButton"
+            local isText = cls == "TextLabel"
+            local isRemote = cls == "RemoteEvent" or cls == "RemoteFunction"
+            if isButton or isText or isRemote then
+                local text = ""
+                if isButton or isText then
+                    local okT, t = pcall(function() return obj.Text end)
+                    if okT and t ~= nil then text = tostring(t) end
+                end
+                local path = safeFullName(obj)
+                local match = includeAll or hasKeyword(objName) or hasKeyword(text) or hasKeyword(path)
+                if onlyButtons and isButton and isPositive(objName .. " " .. text) then
+                    foundButtons[#foundButtons + 1] = obj
+                end
+                if (not onlyButtons) and match then
+                    hits[#hits + 1] = string.format("%s | %s%s", cls, path, text ~= "" and (" | Text=" .. text) or "")
+                end
+            end
+        end
+        local okChildren, children = pcall(function() return obj:GetChildren() end)
+        if okChildren then
+            for _, child in ipairs(children) do
+                walk(child, depth + 1)
+            end
+        end
+    end
+
+    local okRS, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRS and rs and not onlyButtons then walk(rs, 0) end
+    local okRF, rf = pcall(function() return game:GetService("ReplicatedFirst") end)
+    if okRF and rf and not onlyButtons then walk(rf, 0) end
+    local okPG, pg = pcall(function() return player:FindFirstChild("PlayerGui") end)
+    if okPG and pg then walk(pg, 0) end
+    local okBP, bp = pcall(function() return player:FindFirstChild("Backpack") end)
+    if okBP and bp and not onlyButtons then walk(bp, 0) end
+
+    if onlyButtons then return foundButtons end
+    return hits
+end
+
+local function fireButton(btn)
+    if type(firesignal) == "function" then
+        local ok = pcall(firesignal, btn.MouseButton1Click)
+        if ok then return "firesignal" end
+    end
+    local ok2 = pcall(function()
+        btn.MouseButton1Click:Fire()
+    end)
+    if ok2 then return "MouseButton1Click:Fire" end
+    local ok3 = pcall(function()
+        local vim = game:GetService("VirtualInputManager")
+        local pos = btn.AbsolutePosition
+        local size = btn.AbsoluteSize
+        local x = pos.X + size.X / 2
+        local y = pos.Y + size.Y / 2
+        vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+        task.wait(0.05)
+        vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+    end)
+    if ok3 then return "VirtualInputManager" end
+    return nil
+end
+
+local function scan(includeAll)
+    local hits = scanNodes(includeAll == true, false)
+    print("[TRADE] scan hits=" .. tostring(#hits))
+    for _, h in ipairs(hits) do
+        print("[TRADE] " .. h)
+    end
+    return hits
+end
+
+local function setLogAll(seconds)
+    local sec = tonumber(seconds) or CONFIG.CAPTURE_SECONDS
+    shared.logAllUntil = os.clock() + sec
+    print("[TRADE] capturando todos os remotes por " .. tostring(sec) .. "s")
+end
+
+installHook()
+
+task.spawn(function()
+    task.wait(1.5)
+    print("[TRADE] teste carregado na conta " .. tostring(player.Name) .. " | auto=" .. tostring(CONFIG.AUTO_CLICK))
+    scan(false)
+end)
+
+task.spawn(function()
+    while shared.epoch == myEpoch do
+        task.wait(0.75)
+        if shared.epoch ~= myEpoch then return end
+        if CONFIG.AUTO_CLICK then
+            local buttons = scanNodes(false, true)
+            for _, btn in ipairs(buttons) do
+                local okVis, visible = pcall(function() return btn.Visible end)
+                if not okVis or visible ~= false then
+                    local path = safeFullName(btn)
+                    local now = os.clock()
+                    local rec = shared.clicks[path]
+                    if not rec then
+                        rec = { count = 0, last = 0 }
+                        shared.clicks[path] = rec
+                    end
+                    if rec.count < CONFIG.MAX_CLICKS_PER_BUTTON and now - rec.last >= CONFIG.CLICK_COOLDOWN then
+                        rec.count = rec.count + 1
+                        rec.last = now
+                        local label = ""
+                        pcall(function() label = tostring(btn.Text) end)
+                        print("[TRADE] clique " .. tostring(rec.count) .. " em " .. path .. " | Text=" .. label)
+                        shared.logAllUntil = now + CONFIG.CAPTURE_SECONDS
+                        local method = fireButton(btn)
+                        print("[TRADE] metodo do clique: " .. tostring(method))
+                    end
+                end
+            end
+        end
+    end
+end)
+
+genv.__APL_TRADE_TEST = {
+    scan = function() return scan(false) end,
+    scanAll = function() return scan(true) end,
+    capture = function(seconds) setLogAll(seconds) end,
+    auto = function(value)
+        CONFIG.AUTO_CLICK = value ~= false
+        print("[TRADE] auto=" .. tostring(CONFIG.AUTO_CLICK))
+    end,
+    logs = function()
+        for _, line in ipairs(shared.logs) do print(line) end
+        return shared.logs
+    end,
+}
