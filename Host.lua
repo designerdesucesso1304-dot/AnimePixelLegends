@@ -25,11 +25,12 @@ end
 
 local function publishOnce()
     local job = tostring(game.JobId or "")
-    if #job < 8 then return false end
+    if #job < 8 then return false, "fail", "jobid curto" end
     local okPlace, place = pcall(function() return game.PlaceId end)
-    if not okPlace or not place then return false end
+    if not okPlace or not place then return false, "fail", "PlaceId indisponivel" end
     local payload = string.format("PLACE=%d|JOB=%s|T=%d", place, job, os.time())
     local url = "https://ntfy.sh/" .. TOPIC
+    local note = "sem requester"
 
     local req = getRequester()
     if req then
@@ -40,22 +41,28 @@ local function publishOnce()
             Headers = { ["Content-Type"] = "text/plain" },
         })
         if ok and type(res) == "table" then
-            local st = tonumber(res.StatusCode or res.status or 0) or 0
-            if st >= 200 and st < 300 then return true end
-            -- Server answered with an error status: honor it instead of
-            -- hammering the fallback and doubling requests.
-            if st > 0 then return false end
-            if res.Success == true then return true end
+            local st = tonumber(res.StatusCode or res.status or res.status_code or 0) or 0
+            if st >= 200 and st < 300 then return true, "request", "status " .. tostring(st) end
+            if res.Success == true or res.success == true then return true, "request", "success sem status" end
+            note = "request status " .. tostring(st)
+        elseif not ok then
+            note = "request erro " .. tostring(res)
+        else
+            note = "request resposta " .. type(res)
         end
     end
 
+    -- Requester indisponivel ou respondeu erro: tenta o HttpPost nativo.
     if type(game.HttpPost) == "function" then
-        local ok = pcall(function()
+        local ok, res = pcall(function()
             return game:HttpPost(url, payload, "text/plain")
         end)
-        if ok then return true end
+        if ok then return true, "httppost", "ok" end
+        note = note .. "; httppost erro " .. tostring(res)
+    else
+        note = note .. "; sem HttpPost"
     end
-    return false
+    return false, "fail", note
 end
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
@@ -76,6 +83,8 @@ local status = {
     job = tostring(game.JobId or ""),
     lastAttempt = 0,
     lastOk = false,
+    lastMethod = nil,
+    lastDetail = nil,
     publishes = 0,
 }
 genv.__APL_HOST_STATUS = status
@@ -84,13 +93,20 @@ local inFlight = false
 local function publishSafe()
     if inFlight or not stillActive() then return false end
     inFlight = true
-    local ok, res = pcall(publishOnce)
+    local ok, res, method, detail = pcall(publishOnce)
     inFlight = false
     local success = ok and res == true
     status.place = tonumber(game.PlaceId)
     status.job = tostring(game.JobId or "")
     status.lastAttempt = os.time()
     status.lastOk = success
+    if ok then
+        status.lastMethod = method
+        status.lastDetail = detail
+    else
+        status.lastMethod = "erro"
+        status.lastDetail = tostring(res)
+    end
     if success then status.publishes = status.publishes + 1 end
     return success
 end
