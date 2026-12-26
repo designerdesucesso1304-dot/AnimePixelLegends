@@ -36,7 +36,7 @@ local function cacheBust()
     return t .. "_" .. c .. "_" .. r
 end
 
-local function readTarget()
+local function readTargetOnce()
     local url = "https://ntfy.sh/" .. TOPIC .. "/raw?poll=1&_=" .. cacheBust()
     local body = httpGet(url)
     if not body then return nil end
@@ -46,7 +46,8 @@ local function readTarget()
         local place = tonumber(line:match("PLACE=(%d+)"))
         local job = line:match("JOB=([%w%-]+)")
         local stamp = tonumber(line:match("T=(%d+)"))
-        if place and job and stamp and math.abs(now - stamp) <= STALE_SECONDS then
+        -- Allow 30s of clock skew forward, never stale beyond 180s.
+        if place and job and stamp and stamp >= now - STALE_SECONDS and stamp <= now + 30 then
             if not bestStamp or stamp > bestStamp then
                 bestStamp, bestPlace, bestJob = stamp, place, job
             end
@@ -54,6 +55,18 @@ local function readTarget()
     end
     if not bestJob then return nil end
     return bestPlace, bestJob
+end
+
+-- The Host publishes every 30s; if the first poll lands right before a
+-- publish, retry briefly instead of treating it as "no Host".
+local function readTarget(waitSeconds)
+    local deadline = os.clock() + (waitSeconds or 0)
+    while true do
+        local place, job = readTargetOnce()
+        if job then return place, job end
+        if os.clock() >= deadline then return nil end
+        task.wait(1.2)
+    end
 end
 
 local function waitForGame(maxSeconds)
@@ -79,7 +92,7 @@ if not isAuto then
 end
 
 local myJob = tostring(game.JobId or "")
-local targetPlace, targetJob = readTarget()
+local targetPlace, targetJob = readTarget(isAuto and 2 or 6)
 local now = os.time()
 
 local prev = genv[STATE_KEY]

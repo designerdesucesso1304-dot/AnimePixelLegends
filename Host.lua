@@ -1,6 +1,9 @@
 -- Host.lua - modo silencioso: sem prints, sem UI, sem avisos.
 local TOPIC = "apl_bolinhaa_a11_9c41e7f2a6b3d805"
 local HOST_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/AnimePixelLegends/refs/heads/main/Host.lua"
+local PUBLISH_INTERVAL = 30
+local RETRY_MIN = 2
+local RETRY_MAX = 30
 
 local function getRequester()
     if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
@@ -20,11 +23,14 @@ local function getQueue()
     return nil
 end
 
-local function publish()
+local function publishOnce()
     local job = tostring(game.JobId or "")
     if #job < 8 then return false end
-    local payload = string.format("PLACE=%d|JOB=%s|T=%d", game.PlaceId, job, os.time())
+    local okPlace, place = pcall(function() return game.PlaceId end)
+    if not okPlace or not place then return false end
+    local payload = string.format("PLACE=%d|JOB=%s|T=%d", place, job, os.time())
     local url = "https://ntfy.sh/" .. TOPIC
+
     local req = getRequester()
     if req then
         local ok, res = pcall(req, {
@@ -36,22 +42,44 @@ local function publish()
         if ok and type(res) == "table" then
             local st = tonumber(res.StatusCode or res.status or 0) or 0
             if st >= 200 and st < 300 then return true end
+            -- Server answered with an error status: honor it instead of
+            -- hammering the fallback and doubling requests.
+            if st > 0 then return false end
+            if res.Success == true then return true end
         end
     end
+
     if type(game.HttpPost) == "function" then
-        local ok = pcall(function()
-            game:HttpPost(url, payload, "text/plain")
+        local ok, res = pcall(function()
+            return game:HttpPost(url, payload, "text/plain")
         end)
-        if ok then return true end
+        if ok and res ~= nil and res ~= false then return true end
     end
     return false
 end
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
+if type(genv) ~= "table" then genv = _G end
+
+-- Bumping the epoch makes any older Host loop exit, so re-running the Host
+-- never leaves two publishers alive at the same time.
 local hostEpoch = (tonumber(genv.__APL_HOST_EPOCH) or 0) + 1
 genv.__APL_HOST_EPOCH = hostEpoch
 
-pcall(publish)
+local function stillActive()
+    return genv.__APL_HOST_EPOCH == hostEpoch
+end
+
+local inFlight = false
+local function publishSafe()
+    if inFlight or not stillActive() then return false end
+    inFlight = true
+    local ok, res = pcall(publishOnce)
+    inFlight = false
+    return ok and res == true
+end
+
+local firstOk = publishSafe()
 
 local qfn = getQueue()
 if qfn then
@@ -79,9 +107,24 @@ if qfn then
 end
 
 task.spawn(function()
-    while genv.__APL_HOST_EPOCH == hostEpoch do
-        task.wait(30)
-        if genv.__APL_HOST_EPOCH ~= hostEpoch then break end
-        pcall(publish)
+    local retryDelay = RETRY_MIN
+    local nextWait = firstOk and PUBLISH_INTERVAL or retryDelay
+    while stillActive() do
+        -- Slice the sleep so an epoch change (new manual run) stops the old
+        -- loop within half a second instead of after the full interval.
+        local deadline = os.clock() + nextWait
+        while os.clock() < deadline do
+            if not stillActive() then return end
+            task.wait(math.min(0.5, deadline - os.clock()))
+        end
+        if not stillActive() then return end
+        local ok = publishSafe()
+        if ok then
+            retryDelay = RETRY_MIN
+            nextWait = PUBLISH_INTERVAL
+        else
+            nextWait = retryDelay
+            retryDelay = math.min(retryDelay * 2, RETRY_MAX)
+        end
     end
 end)
