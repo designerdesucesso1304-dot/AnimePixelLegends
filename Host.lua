@@ -1,7 +1,17 @@
 -- Host.lua - modo silencioso: sem prints, sem UI, sem avisos.
 local TOPIC = "apl_bolinhaa_a11_9c41e7f2a6b3d805"
+-- ntfy.sh oficial tem cota diaria de 250 mensagens por IP. Instancias publicas
+-- do mesmo protocolo mantem a arquitetura e evitam o bloqueio 42908.
+local SERVERS = {
+    "https://ntfy.envs.net",
+    "https://ntfy.adminforge.de",
+    "https://ntfy.hostux.net",
+    "https://ntfy.mzte.de",
+    "https://ntfy.sh",
+}
 local HOST_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/AnimePixelLegends/refs/heads/main/Host.lua"
-local PUBLISH_INTERVAL = 30
+-- 90s deixa folga dentro da validade de 180s do Grabber e gasta bem menos cota.
+local PUBLISH_INTERVAL = 90
 local RETRY_MIN = 2
 local RETRY_MAX = 30
 
@@ -23,13 +33,17 @@ local function getQueue()
     return nil
 end
 
-local function publishOnce()
-    local job = tostring(game.JobId or "")
-    if #job < 8 then return false, "fail", "jobid curto" end
-    local okPlace, place = pcall(function() return game.PlaceId end)
-    if not okPlace or not place then return false, "fail", "PlaceId indisponivel" end
-    local payload = string.format("PLACE=%d|JOB=%s|T=%d", place, job, os.time())
-    local url = "https://ntfy.sh/" .. TOPIC
+local function bodyRejected(body)
+    if type(body) ~= "string" or #body == 0 then return false end
+    local low = body:lower()
+    if low:find('"error"', 1, true) then return true end
+    if low:find('"code":4', 1, true) or low:find('"code":5', 1, true) then return true end
+    if low:find('"http":4', 1, true) or low:find('"http":5', 1, true) then return true end
+    return false
+end
+
+local function tryServer(base, payload)
+    local url = base .. "/" .. TOPIC
     local note = "sem requester"
 
     local req = getRequester()
@@ -52,17 +66,37 @@ local function publishOnce()
         end
     end
 
-    -- Requester indisponivel ou respondeu erro: tenta o HttpPost nativo.
+    -- Requester indisponivel ou respondeu erro: tenta o HttpPost nativo no mesmo servidor.
     if type(game.HttpPost) == "function" then
         local ok, res = pcall(function()
             return game:HttpPost(url, payload, "text/plain")
         end)
-        if ok then return true, "httppost", "ok" end
-        note = note .. "; httppost erro " .. tostring(res)
+        if ok and not bodyRejected(res) then return true, "httppost", "ok" end
+        if not ok then
+            note = note .. "; httppost erro " .. tostring(res)
+        else
+            note = note .. "; httppost rejeitado " .. tostring(res):sub(1, 160)
+        end
     else
         note = note .. "; sem HttpPost"
     end
+
     return false, "fail", note
+end
+
+local function publishOnce()
+    local job = tostring(game.JobId or "")
+    if #job < 8 then return false, "fail", "jobid curto", nil end
+    local okPlace, place = pcall(function() return game.PlaceId end)
+    if not okPlace or not place then return false, "fail", "PlaceId indisponivel", nil end
+    local payload = string.format("PLACE=%d|JOB=%s|T=%d", place, job, os.time())
+    local notes = {}
+    for _, base in ipairs(SERVERS) do
+        local ok, method, detail = tryServer(base, payload)
+        if ok then return true, method, detail, base end
+        notes[#notes + 1] = base .. ": " .. detail
+    end
+    return false, "fail", table.concat(notes, " | "), nil
 end
 
 local genv = (type(getgenv) == "function" and getgenv()) or _G
@@ -85,6 +119,7 @@ local status = {
     lastOk = false,
     lastMethod = nil,
     lastDetail = nil,
+    lastServer = nil,
     publishes = 0,
 }
 genv.__APL_HOST_STATUS = status
@@ -93,7 +128,7 @@ local inFlight = false
 local function publishSafe()
     if inFlight or not stillActive() then return false end
     inFlight = true
-    local ok, res, method, detail = pcall(publishOnce)
+    local ok, res, method, detail, server = pcall(publishOnce)
     inFlight = false
     local success = ok and res == true
     status.place = tonumber(game.PlaceId)
@@ -103,9 +138,11 @@ local function publishSafe()
     if ok then
         status.lastMethod = method
         status.lastDetail = detail
+        status.lastServer = server
     else
         status.lastMethod = "erro"
         status.lastDetail = tostring(res)
+        status.lastServer = nil
     end
     if success then status.publishes = status.publishes + 1 end
     return success

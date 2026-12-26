@@ -1,5 +1,14 @@
 -- Grabber do Anime Pixel Legends - modo silencioso: sem prints, sem UI, sem avisos.
 local TOPIC = "apl_bolinhaa_a11_9c41e7f2a6b3d805"
+-- Mesmas instancias publicas de ntfy usadas pelo Host. O Grabber le todas e
+-- escolhe a mensagem mais recente, entao o fallback do Host nao quebra a leitura.
+local SERVERS = {
+    "https://ntfy.envs.net",
+    "https://ntfy.adminforge.de",
+    "https://ntfy.hostux.net",
+    "https://ntfy.mzte.de",
+    "https://ntfy.sh",
+}
 local SCRIPT_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/AnimePixelLegends/refs/heads/main/AnimePixelLegends.lua"
 local SELF_URL = "https://raw.githubusercontent.com/designerdesucesso1304-dot/AnimePixelLegends/refs/heads/main/Grabber.lua"
 local MARKER = "local CFG_JSON ="
@@ -37,33 +46,36 @@ local function cacheBust()
 end
 
 local function readTargetOnce()
-    local url = "https://ntfy.sh/" .. TOPIC .. "/raw?poll=1&_=" .. cacheBust()
-    local body = httpGet(url)
-    if not body then return nil end
     local now = os.time()
-    local bestStamp, bestPlace, bestJob = nil, nil, nil
-    for line in body:gmatch("[^\r\n]+") do
-        local place = tonumber(line:match("PLACE=(%d+)"))
-        local job = line:match("JOB=([%w%-]+)")
-        local stamp = tonumber(line:match("T=(%d+)"))
-        -- Allow 30s of clock skew forward, never stale beyond 180s.
-        if place and job and stamp and stamp >= now - STALE_SECONDS and stamp <= now + 30 then
-            if not bestStamp or stamp > bestStamp then
-                bestStamp, bestPlace, bestJob = stamp, place, job
+    local bestStamp, bestPlace, bestJob, bestServer = nil, nil, nil, nil
+    for _, base in ipairs(SERVERS) do
+        local url = base .. "/" .. TOPIC .. "/raw?poll=1&_=" .. cacheBust()
+        local body = httpGet(url)
+        if body then
+            for line in body:gmatch("[^\r\n]+") do
+                local place = tonumber(line:match("PLACE=(%d+)"))
+                local job = line:match("JOB=([%w%-]+)")
+                local stamp = tonumber(line:match("T=(%d+)"))
+                -- Allow 30s of clock skew forward, never stale beyond 180s.
+                if place and job and stamp and stamp >= now - STALE_SECONDS and stamp <= now + 30 then
+                    if not bestStamp or stamp > bestStamp then
+                        bestStamp, bestPlace, bestJob, bestServer = stamp, place, job, base
+                    end
+                end
             end
         end
     end
     if not bestJob then return nil end
-    return bestPlace, bestJob
+    return bestPlace, bestJob, bestServer
 end
 
--- The Host publishes every 30s; if the first poll lands right before a
+-- The Host publishes every 90s; if the first poll lands right before a
 -- publish, retry briefly instead of treating it as "no Host".
 local function readTarget(waitSeconds)
     local deadline = os.clock() + (waitSeconds or 0)
     while true do
-        local place, job = readTargetOnce()
-        if job then return place, job end
+        local place, job, server = readTargetOnce()
+        if job then return place, job, server end
         if os.clock() >= deadline then return nil end
         task.wait(1.2)
     end
@@ -88,6 +100,7 @@ local status = {
     job = tostring(game.JobId or ""),
     targetPlace = nil,
     targetJob = nil,
+    targetServer = nil,
     freshTarget = false,
     teleportCalled = false,
     teleportOk = false,
@@ -102,9 +115,10 @@ if not isAuto then
 end
 
 local myJob = tostring(game.JobId or "")
-local targetPlace, targetJob = readTarget(isAuto and 2 or 6)
+local targetPlace, targetJob, targetServer = readTarget(isAuto and 2 or 6)
 status.targetPlace = targetPlace
 status.targetJob = targetJob
+status.targetServer = targetServer
 status.freshTarget = targetJob ~= nil
 local now = os.time()
 
